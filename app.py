@@ -1,3 +1,99 @@
+import json
+import re
+from typing import Any, Callable
+
+import streamlit as st
+from google import genai
+from google.genai import types
+
+# ============================================================
+# AI Study Pack Generator
+# Main application file: app.py
+# AI provider: Google AI Studio (Gemini API)
+# UI + deployment: Streamlit
+# ============================================================
+
+st.set_page_config(
+    page_title="AI Study Pack Generator",
+    page_icon="📚",
+    layout="wide",
+)
+
+st.title("📚 AI Study Pack Generator")
+st.write(
+    "Create personalized study materials through a five-stage AI workflow: "
+    "Planning → Generation → Assessment → Review → Refinement."
+)
+
+# -------------------------- API configuration --------------------------
+def get_api_key() -> str:
+    """Read key from Streamlit Secrets/environment, or use sidebar input."""
+    try:
+        secret_key = st.secrets.get("GEMINI_API_KEY", "")
+    except Exception:
+        secret_key = ""
+    return secret_key or st.session_state.get("sidebar_api_key", "")
+
+
+with st.sidebar:
+    st.header("⚙️ AI Configuration")
+    st.caption("Get your API key from Google AI Studio.")
+    st.text_input(
+        "Google AI Studio API key",
+        type="password",
+        key="sidebar_api_key",
+        help="You can also configure GEMINI_API_KEY in Streamlit Secrets.",
+    )
+    # Use the current Gemini Flash model listed in Google AI Studio.
+    # If this model is not enabled for your API key, check the Models page
+    # in Google AI Studio and select an ID available to your project.
+    model_name = "gemini-3.8-flash"
+    st.caption(f"Model: {model_name}")
+    st.caption("Never paste your API key into app.py or commit it to GitHub.")
+
+# -------------------------- Learner inputs --------------------------
+st.subheader("1. Personalize your study pack")
+
+left, right = st.columns(2)
+
+with left:
+    topic = st.text_input(
+        "Subject or topic *",
+        placeholder="e.g. Data Structures – Circular Queue",
+    )
+    level = st.selectbox(
+        "Current knowledge level",
+        ["Beginner", "Intermediate", "Advanced"],
+    )
+    language = st.selectbox(
+        "Output language",
+        ["Simple English", "Urdu", "Roman Urdu", "English + Roman Urdu"],
+    )
+    learning_goal = st.text_input(
+        "Learning goal (optional)",
+        placeholder="e.g. Prepare for a university exam",
+    )
+
+with right:
+    total_time = st.selectbox(
+        "Time available to learn this topic",
+        ["30 minutes", "1 hour", "2 hours", "1 day", "1 week"],
+    )
+    daily_time = st.selectbox(
+        "Daily study time",
+        ["30 minutes", "1 hour", "2 hours", "3 hours", "More than 3 hours"],
+    )
+    pack_type = st.selectbox(
+        "Study pack type",
+        ["Complete Study Pack", "Study Notes", "Exam Preparation", "Quick Revision"],
+    )
+    detail = st.selectbox(
+        "Explanation detail",
+        ["Easy and concise", "Balanced", "Detailed"],
+    )
+
+source_material = st.text_area(
+    "Learning material (optional)",
     placeholder=(
         "Paste your lecture notes, chapter, or course material here. "
         "The AI will prioritize the supplied material."
@@ -158,3 +254,199 @@ For Quick Revision, focus on concise notes, key terms, and recall questions.
 
 Use the requested language. Do not fabricate references or claim external
 fact-checking. Keep the material appropriate to the learner's level.
+
+LEARNER CONTEXT:
+{learner_context}
+
+PLANNING AGENT OUTPUT:
+{plan_context}
+"""
+    workflow["generation"] = ask_gemini(
+        client, model, "Content generation", generation_prompt
+    )
+
+    # Stage 3: Assessment
+    update_progress(0.45, "Stage 3 of 5: Assessing the generated content")
+    assessment_prompt = f"""
+You are the ASSESSMENT AGENT. Independently evaluate the generated study pack.
+Check:
+- Coverage of the learning objectives
+- Clarity and logical order
+- Suitability for the learner's level and language
+- Quality and relevance of examples
+- Quiz question quality and answer-key consistency
+- Whether the study schedule fits the available time
+- Possible factual or reasoning concerns
+
+Return a readable report with:
+1. Overall quality score out of 100
+2. Strengths
+3. Missing or weak areas
+4. Possible errors or claims needing verification
+5. Quiz and answer-key issues
+6. Prioritized recommendations
+7. Decision: PASS or NEEDS REVISION
+
+Do not claim certainty about factual errors unless supported by the supplied material.
+
+LEARNER CONTEXT:
+{learner_context}
+PLAN:
+{plan_context}
+GENERATED STUDY PACK:
+{workflow["generation"]}
+"""
+    workflow["assessment"] = ask_gemini(
+        client, model, "Assessment", assessment_prompt
+    )
+
+    # Stage 4: Review
+    update_progress(0.65, "Stage 4 of 5: Reviewing gaps and improvements")
+    review_prompt = f"""
+You are the REVIEW AGENT. Review the draft and assessment report.
+Identify confusing explanations, missing steps, repeated information,
+difficulty mismatches, unsupported claims, and formatting problems.
+
+Return:
+1. Critical issues to fix
+2. Recommended improvements
+3. Useful content that should be retained
+4. Uncertainties that should be disclosed
+5. Clear instructions for the refinement agent
+
+Do not rewrite the complete study pack.
+
+LEARNER CONTEXT:
+{learner_context}
+PLAN:
+{plan_context}
+ASSESSMENT REPORT:
+{workflow["assessment"]}
+ORIGINAL STUDY PACK:
+{workflow["generation"]}
+"""
+    workflow["review"] = ask_gemini(
+        client, model, "Review", review_prompt
+    )
+
+    # Stage 5: Refinement
+    update_progress(0.85, "Stage 5 of 5: Refining the final study pack")
+    refinement_prompt = f"""
+You are the REFINEMENT AGENT and final stage of this AI workflow.
+Create the final, complete, polished study pack in Markdown.
+
+Use all the context below. Fix important issues identified by assessment
+and review, fill reasonable gaps, improve clarity, and retain useful content.
+Keep the material suitable for the learner's level, language, and available time.
+Do not invent citations, references, or external verification.
+If something remains uncertain, clearly tell the student to verify it
+against their official course material.
+
+LEARNER CONTEXT:
+{learner_context}
+PLANNING OUTPUT:
+{plan_context}
+ORIGINAL GENERATED STUDY PACK:
+{workflow["generation"]}
+ASSESSMENT REPORT:
+{workflow["assessment"]}
+REVIEW REPORT:
+{workflow["review"]}
+
+Return only the final study pack, with useful Markdown headings.
+"""
+    workflow["final"] = ask_gemini(
+        client, model, "Refinement", refinement_prompt
+    )
+
+    update_progress(1.0, "All five AI stages completed successfully")
+    return workflow
+
+
+# -------------------------- Generate button --------------------------
+if st.button(
+    "🚀 Generate My Study Pack",
+    type="primary",
+    use_container_width=True,
+):
+    api_key = get_api_key()
+
+    if not api_key:
+        st.error(
+            "Please enter your Google AI Studio API key in the sidebar, "
+            "or configure GEMINI_API_KEY in Streamlit Secrets."
+        )
+    elif not topic.strip():
+        st.error("Please enter a subject or topic before generating.")
+    else:
+        progress_bar = st.progress(0)
+        status_message = st.empty()
+
+        try:
+            gemini_client = genai.Client(api_key=api_key.strip())
+            context = build_learner_context()
+
+            with st.spinner("The five AI stages are running. Please wait..."):
+                results = run_ai_workflow(
+                    gemini_client,
+                    model_name,
+                    context,
+                    lambda value, message: (
+                        progress_bar.progress(value, text=message),
+                        status_message.info(message),
+                    ),
+                )
+
+            st.session_state["workflow_results"] = results
+            st.session_state["workflow_topic"] = topic.strip()
+            st.success("Your study pack has been generated and refined!")
+
+        except (RuntimeError, ValueError) as exc:
+            st.error(str(exc))
+            st.warning(
+                "The workflow stopped safely. Check your API key, model access, "
+                "internet connection, and API quota before trying again."
+            )
+        except Exception as exc:
+            st.error("An unexpected error stopped the workflow.")
+            st.caption(f"Technical details: {exc}")
+            st.info(
+                "Please check your API configuration and try again. "
+                "The application has not marked this run as successful."
+            )
+
+# -------------------------- Display results --------------------------
+if st.session_state.get("workflow_results"):
+    results = st.session_state["workflow_results"]
+
+    st.divider()
+    st.header(
+        f"📖 Final Study Pack: {st.session_state.get('workflow_topic', '')}"
+    )
+    st.markdown(results["final"])
+
+    st.download_button(
+        label="⬇️ Download Final Study Pack",
+        data=results["final"],
+        file_name="AI_Study_Pack.md",
+        mime="text/markdown",
+        use_container_width=True,
+    )
+
+    with st.expander("View individual AI workflow stages"):
+        planning_tab, generation_tab, assessment_tab, review_tab = st.tabs(
+            ["Planning", "Generation", "Assessment", "Review"]
+        )
+        with planning_tab:
+            st.markdown(results["planning"])
+        with generation_tab:
+            st.markdown(results["generation"])
+        with assessment_tab:
+            st.markdown(results["assessment"])
+        with review_tab:
+            st.markdown(results["review"])
+
+st.divider()
+st.caption(
+    "AI Study Pack Generator | Python + Google AI Studio Gemini API + Streamlit"
+)
