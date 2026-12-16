@@ -46,7 +46,6 @@ with st.sidebar:
     )
     model_name = st.selectbox(
         "Gemini model",
-        options=["gemini-2.5-flash", "gemini-2.0-flash"],
         index=0,
     )
     st.caption("Never paste your API key into app.py or commit it to GitHub.")
